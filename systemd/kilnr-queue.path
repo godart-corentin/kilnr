@@ -1,7 +1,5 @@
 [Unit]
 Description=Watch Kilnr CI queue
-After=kilnr-network.service
-Wants=kilnr-network.service
 
 [Path]
 DirectoryNotEmpty=/var/lib/kilnr/queue/incoming

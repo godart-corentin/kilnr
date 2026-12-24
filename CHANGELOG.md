@@ -14,6 +14,8 @@ Kilnr is currently experimental 0.x software.
 
 ### Fixed
 
+- Remove a systemd ordering cycle at boot between `kilnr-queue.path` and `kilnr-network.service`. The controller still starts after the network.
+
 ### Security
 
 ## 0.1.0 - 2026-08-26
