@@ -518,10 +518,13 @@ pub fn cleanup_with_hooks(
     } else {
         let mut values = fs::read_dir(&roots.config)?
             .filter_map(std::result::Result::ok)
-            .filter_map(|entry| {
-                entry
-                    .path()
-                    .file_stem()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .filter_map(|path| {
+                path.file_stem()
                     .and_then(|name| name.to_str())
                     .map(str::to_owned)
             })

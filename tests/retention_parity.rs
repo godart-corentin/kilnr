@@ -559,6 +559,20 @@ fn test_project_scope_and_malformed_config() {
 }
 
 #[test]
+fn test_non_json_files_in_config_directory_are_ignored() {
+    let mut fixture = Fixture::new();
+    let path = fixture.ordinary_build(50);
+    let config = fixture.roots.config.join("demo.json");
+    for name in ["demo.json.bak-20261224", "demo.json~", "README"] {
+        fs::copy(&config, fixture.roots.config.join(name)).unwrap();
+    }
+    let report = fixture.cleanup(None, false);
+    assert_eq!(report.code, 0, "{:?}", report.lines);
+    assert_eq!(report.lines.len(), 1);
+    assert!(!path.exists());
+}
+
+#[test]
 fn test_controller_and_project_locks() {
     let mut fixture = Fixture::new();
     let path = fixture.ordinary_build(50);

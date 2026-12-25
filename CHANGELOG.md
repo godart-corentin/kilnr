@@ -15,6 +15,7 @@ Kilnr is currently experimental 0.x software.
 ### Fixed
 
 - Remove a systemd ordering cycle at boot between `kilnr-queue.path` and `kilnr-network.service`. The controller still starts after the network.
+- Ignore files without a `.json` extension in `/etc/kilnr/projects` during build cleanup, so a leftover backup no longer makes `kilnr-cleanup.service` fail.
 
 ### Security
 
