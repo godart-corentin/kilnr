@@ -178,6 +178,8 @@ Example:
 }
 ```
 
+Pushing again to a branch other than the repository's default one drops the older CI build of that branch, queued or running. See [superseded branch builds](docs/architecture.md#superseded-branch-builds).
+
 `run` commands execute sequentially in the same `/bin/sh -eu` process. Jobs run in parallel when the DAG allows it, up to `max_parallel`.
 
 `network` may be:
