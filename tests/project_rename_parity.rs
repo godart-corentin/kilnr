@@ -563,7 +563,7 @@ fn test_inventory_rejects_inconsistent_repository_config_and_hook() {
 
 #[test]
 fn test_inventory_applies_strict_project_config_validation() {
-    for selected in 0..4 {
+    for selected in 0..5 {
         let f = Fixture::new();
         let path = f.roots.config.join(format!("{OLD}.json"));
         let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -571,6 +571,7 @@ fn test_inventory_applies_strict_project_config_validation() {
             0 => value["runner"]["max_parallel"] = json!(0),
             1 => value["runner"]["memory"] = json!("unbounded"),
             2 => value["runner"]["allowed_networks"] = json!([]),
+            3 => value["runner"]["cgroup_parent"] = json!("builds"),
             _ => value["release"]["tag_pattern"] = json!("("),
         };
         write_json(&path, &value, 0o644);

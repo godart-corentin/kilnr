@@ -52,6 +52,48 @@ fn test_runtime_uses_jobs_and_caps_parallelism() {
     assert_eq!(value["max_parallel"], 3);
 }
 
+fn resolve_with_cgroup_parent(parent: Option<Value>) -> anyhow::Result<Value> {
+    let mut config = config(3);
+    if let Some(parent) = parent {
+        config["runner"]["cgroup_parent"] = parent;
+    }
+    ops_runtime::resolve_pipeline(
+        &job(),
+        &config,
+        ".kilnr/pipelines/ci.json",
+        &normalized(3),
+        None,
+    )
+}
+
+#[test]
+fn test_job_containers_join_the_configured_slice() {
+    let limits = ["--cpus", "0.75", "--memory", "768m", "--pids-limit", "256"];
+    let runtime = resolve_with_cgroup_parent(None).unwrap();
+    assert_eq!(ops_runtime::limit_args(&runtime["runner"]), limits);
+
+    let runtime = resolve_with_cgroup_parent(Some(json!("builds.slice"))).unwrap();
+    assert_eq!(
+        ops_runtime::limit_args(&runtime["runner"]),
+        [&limits[..], &["--cgroup-parent", "builds.slice"]].concat()
+    );
+}
+
+#[test]
+fn test_invalid_cgroup_parent_stops_the_build() {
+    for parent in [
+        json!("builds"),
+        json!(".slice"),
+        json!("--x.slice"),
+        json!("a/b.slice"),
+        json!(null),
+        json!(8),
+    ] {
+        let error = resolve_with_cgroup_parent(Some(parent)).unwrap_err();
+        assert!(error.to_string().contains("cgroup_parent"));
+    }
+}
+
 #[test]
 fn test_makefile_uses_resolved_job_dependencies_without_group_targets() {
     let value = ops_runtime::resolve_pipeline(

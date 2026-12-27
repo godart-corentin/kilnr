@@ -196,6 +196,12 @@ pub fn resolve_pipeline(
     let requested = pipeline["max_parallel"].as_u64().unwrap();
     let limit = cfg["runner"]["max_parallel"].as_u64().unwrap();
     let mut v = json!({"schema":1,"build_id":job["id"],"project":job["project"],"sha":job["sha"],"ref":job["ref"],"job_type":job["type"],"event":job.get("event"),"pipeline":path,"max_parallel":requested.min(limit),"runner":{"cpus":cfg["runner"]["cpus"],"memory":cfg["runner"]["memory"],"pids_limit":cfg["runner"]["pids_limit"],"timeout_seconds":cfg["runner"]["timeout_seconds"]},"groups":pipeline["groups"],"jobs":pipeline["jobs"]});
+    if let Some(parent) = cfg["runner"].get("cgroup_parent") {
+        if !valid_cgroup_parent(parent) {
+            bail!("invalid runner cgroup_parent: expected a systemd slice such as builds.slice");
+        }
+        v["runner"]["cgroup_parent"] = parent.clone();
+    }
     if let Some(b) = branch(job) {
         v["branch"] = json!(b)
     }
@@ -204,6 +210,34 @@ pub fn resolve_pipeline(
     }
     Ok(v)
 }
+pub fn valid_cgroup_parent(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|name| name.strip_suffix(".slice"))
+        .is_some_and(|stem| {
+            stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && stem
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
+/// Docker flags holding a job container to the project's runner limits.
+pub fn limit_args(runner: &Value) -> Vec<String> {
+    let mut args = vec![
+        "--cpus".into(),
+        runner["cpus"].as_str().unwrap().into(),
+        "--memory".into(),
+        runner["memory"].as_str().unwrap().into(),
+        "--pids-limit".into(),
+        runner["pids_limit"].to_string(),
+    ];
+    if let Some(parent) = runner["cgroup_parent"].as_str() {
+        args.extend(["--cgroup-parent".into(), parent.into()]);
+    }
+    args
+}
+
 pub fn write_makefile(dir: &Path, runtime: &Value) -> Result<()> {
     let jobs = runtime["jobs"].as_object().unwrap();
     let ids = jobs.keys().cloned().collect::<Vec<_>>();
@@ -620,12 +654,6 @@ fn run_job(
         "--pull=missing",
         "--network",
         job["network"].as_str().unwrap(),
-        "--cpus",
-        rt["runner"]["cpus"].as_str().unwrap(),
-        "--memory",
-        rt["runner"]["memory"].as_str().unwrap(),
-        "--pids-limit",
-        &rt["runner"]["pids_limit"].to_string(),
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -639,6 +667,7 @@ fn run_job(
         "--tmpfs",
         &format!("/run/kilnr/tmp:rw,nosuid,nodev,exec,size=512m,mode=0700,uid={uid},gid={gid}"),
     ]);
+    docker.args(limit_args(&rt["runner"]));
     for (key, value) in runtime_helpers::build_public_env(rt, id, job, &roots)? {
         docker.args(["--env", &format!("{key}={value}")]);
     }
