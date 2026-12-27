@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -290,6 +291,159 @@ pub fn initial_status(job: &Value, path: Option<&str>) -> Value {
     }
     status
 }
+fn is_branch_push(job: &Value) -> bool {
+    // `kilnr rerun` enqueues the same object id twice; an explicit rerun is never dropped.
+    job["type"] == "ci" && job["old_sha"] != job["new_sha"]
+}
+
+/// Id of the newest queued push that replaces `job` on the same branch. Releases,
+/// reruns and the default branch are never replaced.
+pub fn superseding_push(job: &Value, incoming: &Path, default_ref: &str) -> Option<String> {
+    if !is_branch_push(job) || job["ref"] == default_ref {
+        return None;
+    }
+    let id = job["id"].as_str()?;
+    fs::read_dir(incoming)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .filter_map(|path| read(&path).ok())
+        .filter(|other| {
+            is_branch_push(other)
+                && other["project"] == job["project"]
+                && other["ref"] == job["ref"]
+        })
+        .filter_map(|other| other["id"].as_str().map(str::to_owned))
+        .filter(|other| other.as_str() > id)
+        .max()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Run {
+    Exited(i32),
+    Cancelled(String),
+}
+
+/// Runs `command` in its own process group and kills the whole group as soon as
+/// `cancel` returns a reason.
+pub fn run_cancellable(mut command: Command, cancel: impl Fn() -> Option<String>) -> Result<Run> {
+    let mut child = command.process_group(0).spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Run::Exited(status.code().unwrap_or(1)));
+        }
+        if let Some(reason) = cancel() {
+            unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            child.wait()?;
+            return Ok(Run::Cancelled(reason));
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Persists an `aborted` build and returns the jobs that were still running.
+pub fn mark_superseded(dir: &Path, newer: &str) -> Result<Vec<String>> {
+    let mut status = read(&dir.join("status.json"))?;
+    let finished = now();
+    let mut interrupted = vec![];
+    if let Some(jobs) = status["pipeline"]["jobs"].as_object_mut() {
+        for (id, job) in jobs {
+            if job["state"] == "running" {
+                let started = job["started_at"].as_str().unwrap_or(&finished).to_owned();
+                job["state"] = json!("aborted");
+                job["finished_at"] = json!(finished);
+                job["duration_seconds"] = json!(elapsed(&started));
+                interrupted.push(id.clone());
+            } else if job["state"] == "pending" {
+                job["state"] = json!("skipped");
+                job["reason"] = json!("superseded");
+            }
+        }
+    }
+    if status["prepare"]["state"] == "running" {
+        status["prepare"]["state"] = json!("skipped");
+        status["prepare"]["finished_at"] = json!(finished);
+    }
+    let started = status["started_at"]
+        .as_str()
+        .unwrap_or(&finished)
+        .to_owned();
+    status["state"] = json!("aborted");
+    status["finished_at"] = json!(finished);
+    status["duration_seconds"] = json!(elapsed(&started));
+    status["error"] = json!(format!("superseded by build {newer}"));
+    atomic::write_json(&dir.join("status.json"), &status, 0o640)?;
+    Ok(interrupted)
+}
+
+fn abort_superseded(dir: &Path, build_id: &str, newer: &str) -> Result<()> {
+    // A container the killed Docker client had just requested may not exist yet.
+    thread::sleep(Duration::from_secs(1));
+    let interrupted = mark_superseded(dir, newer)?;
+    for id in &interrupted {
+        remove_container(build_id, id);
+        for root in ["work", "runtime"] {
+            if let Err(error) = retention::remove_job_subtree(&dir.join(root), id) {
+                eprintln!("kilnr controller: {root} cleanup failed for {id}: {error:#}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns whether the build was dropped in favour of a newer push.
+fn build(
+    job: &Value,
+    config: &Value,
+    dir: &Path,
+    status: Value,
+    pipeline_path: &str,
+    pipeline: &Value,
+) -> Result<bool> {
+    let build_id = job["id"].as_str().context("missing job id")?;
+    let repo = config["repository"]
+        .as_str()
+        .context("missing repository")?;
+    let default_ref = git(repo, &["symbolic-ref", "HEAD"])
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|head| head.trim().to_owned());
+    let superseded = || superseding_push(job, Path::new(INCOMING), default_ref.as_deref()?);
+    if let Some(newer) = superseded() {
+        abort_superseded(dir, build_id, &newer)?;
+        return Ok(true);
+    }
+    snapshot(job, config, dir)?;
+    let rt = resolve_pipeline(job, config, pipeline_path, pipeline, None)?;
+    atomic::write_json(&dir.join("runtime.json"), &rt, 0o640)?;
+    write_makefile(dir, &rt)?;
+    start_pipeline_status(status, &rt, dir)?;
+    let log = File::create(dir.join("logs/pipeline.log"))?;
+    let mut make = Command::new("/usr/bin/make");
+    make.args([
+        "-f",
+        dir.join("pipeline.mk").to_str().unwrap(),
+        &format!("-j{}", rt["max_parallel"]),
+        "-k",
+        "--output-sync=target",
+        "all",
+    ])
+    .current_dir(dir)
+    .stdout(Stdio::from(log.try_clone()?))
+    .stderr(Stdio::from(log));
+    match run_cancellable(make, superseded)? {
+        Run::Exited(rc) => {
+            finalize(dir, rc)?;
+            Ok(false)
+        }
+        Run::Cancelled(newer) => {
+            abort_superseded(dir, build_id, &newer)?;
+            Ok(true)
+        }
+    }
+}
+
 fn process(path: &Path) -> Result<()> {
     let job = read(path)?;
     let config = cfg(job["project"].as_str().context("invalid project")?)?;
@@ -299,30 +453,7 @@ fn process(path: &Path) -> Result<()> {
         return Ok(());
     };
     let (dir, status) = skeleton(&job, Some(&pipeline_path))?;
-    let result = (|| {
-        snapshot(&job, &config, &dir)?;
-        let rt = resolve_pipeline(&job, &config, &pipeline_path, &pipeline, None)?;
-        atomic::write_json(&dir.join("runtime.json"), &rt, 0o640)?;
-        write_makefile(&dir, &rt)?;
-        start_pipeline_status(status, &rt, &dir)?;
-        let log = File::create(dir.join("logs/pipeline.log"))?;
-        let rc = Command::new("/usr/bin/make")
-            .args([
-                "-f",
-                dir.join("pipeline.mk").to_str().unwrap(),
-                &format!("-j{}", rt["max_parallel"]),
-                "-k",
-                "--output-sync=target",
-                "all",
-            ])
-            .current_dir(&dir)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log))
-            .status()?
-            .code()
-            .unwrap_or(1);
-        finalize(&dir, rc).map(|_| ())
-    })();
+    let result = build(&job, &config, &dir, status, &pipeline_path, &pipeline);
     if let Err(e) = &result {
         let _ = fail_status(&dir, &e.to_string());
     }
@@ -332,11 +463,13 @@ fn process(path: &Path) -> Result<()> {
             &["update-ref", "-d", job["pin_ref"].as_str().unwrap()],
         );
     }
-    let _ = Command::new("/usr/local/libexec/kilnr/notify-discord")
-        .arg(job["id"].as_str().unwrap())
-        .status();
+    if !matches!(result, Ok(true)) {
+        let _ = Command::new("/usr/local/libexec/kilnr/notify-discord")
+            .arg(job["id"].as_str().unwrap())
+            .status();
+    }
     let _ = fs::remove_file(path);
-    result
+    result.map(|_| ())
 }
 
 pub fn controller() -> Result<()> {

@@ -130,6 +130,19 @@ At controller startup:
 - labeled Docker containers from an interrupted build are force-removed;
 - the job pin is cleaned up.
 
+## Superseded branch builds
+
+The controller runs one build at a time. When a newer push to the same branch is waiting in `incoming/`, the older CI build is recorded as `aborted` with `superseded by build <id>`:
+
+- a queued build is not started;
+- a running build has its Make process group killed and its job containers removed.
+
+No Discord notification is sent for it, and its job logs stay empty. The following are never superseded:
+
+- releases;
+- the branch named by the bare repository's `HEAD` (`main` for projects created by Kilnr), so that each of its commits keeps a result;
+- builds queued by `kilnr rerun`, which also never supersede another build.
+
 ## Releases
 
 Only the initial creation of a tag matching `^v[0-9]+\.[0-9]+\.[0-9]+$` becomes a `release` job.

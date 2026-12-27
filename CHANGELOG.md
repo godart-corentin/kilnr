@@ -12,6 +12,8 @@ Kilnr is currently experimental 0.x software.
 
 ### Changed
 
+- A newer push to a branch other than the default one now aborts the older CI build of that branch, whether queued or running. Releases and reruns are unaffected.
+
 ### Fixed
 
 - Remove a systemd ordering cycle at boot between `kilnr-queue.path` and `kilnr-network.service`. The controller still starts after the network.
