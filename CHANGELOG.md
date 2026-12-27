@@ -10,6 +10,8 @@ Kilnr is currently experimental 0.x software.
 
 ### Added
 
+- An optional `runner.cgroup_parent` in a project's configuration puts its job containers in a systemd slice, so that they share one memory limit with the other containers of that slice.
+
 ### Changed
 
 - A newer push to a branch other than the default one now aborts the older CI build of that branch, whether queued or running. Releases and reruns are unaffected.

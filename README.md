@@ -369,6 +369,33 @@ kilnr cleanup --project foo
 
 `kilnr rerun` creates a new CI build for the same SHA. Release builds are not rerun by that command.
 
+## Shared memory limit
+
+`runner.memory` caps each job container on its own. To make all the jobs share one limit with other
+build containers of the host, put them in a systemd slice. Docker must use the systemd cgroup driver.
+
+Create the slice, for example `/etc/systemd/system/builds.slice`, then run
+`sudo systemctl daemon-reload`:
+
+```ini
+[Slice]
+MemoryHigh=7G
+MemoryMax=8G
+MemorySwapMax=1G
+```
+
+Then name it in `/etc/kilnr/projects/<project>.json`:
+
+```json
+"runner": {
+  "cgroup_parent": "builds.slice"
+}
+```
+
+Merge this field into the existing `runner` object. It applies from the next build, and there is no
+shared limit without it. When the slice is full, the kernel kills a process inside it, so a job can
+fail because of another container. If the slice does not exist, systemd creates it without a limit.
+
 ## Build retention
 
 Fresh installations ship this policy in `/etc/kilnr/defaults.json`. Project

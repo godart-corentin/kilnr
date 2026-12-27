@@ -453,6 +453,9 @@ fn validate_config(value: &Value, old: &str, repository: &Path, webhook: &Path) 
             .and_then(Value::as_str)
             .is_some_and(|v| memory.is_match(v))
         || !pids.is_some_and(|v| (16..=65535).contains(&v))
+        || runner
+            .get("cgroup_parent")
+            .is_some_and(|parent| !crate::ops_runtime::valid_cgroup_parent(parent))
         || !timeout.is_some_and(|v| (1..=86400).contains(&v))
         || !networks.is_some_and(|v| {
             !v.is_empty()
