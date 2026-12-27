@@ -392,6 +392,17 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
+fn container_name(build_id: &str, id: &str) -> String {
+    format!(
+        "kilnr-{}-{id}",
+        &build_id[build_id.len().saturating_sub(32)..]
+    )
+}
+fn remove_container(build_id: &str, id: &str) {
+    let _ = Command::new("/usr/bin/docker")
+        .args(["rm", "-f", &container_name(build_id, id)])
+        .status();
+}
 fn run_job(
     dir: &Path,
     work: &Path,
@@ -471,10 +482,7 @@ fn run_job(
         "run",
         "--rm",
         "--name",
-        &format!(
-            "kilnr-{}-{id}",
-            &build_id[build_id.len().saturating_sub(32)..]
-        ),
+        &container_name(build_id, id),
         "--init",
         "--pull=missing",
         "--network",
@@ -521,30 +529,12 @@ fn run_job(
             Ok(None) => {}
             Err(error) => {
                 polling_error = Some(error);
-                let _ = Command::new("/usr/bin/docker")
-                    .args([
-                        "rm",
-                        "-f",
-                        &format!(
-                            "kilnr-{}-{id}",
-                            &build_id[build_id.len().saturating_sub(32)..]
-                        ),
-                    ])
-                    .status();
+                remove_container(build_id, id);
                 break 1;
             }
         }
         if clock.elapsed() > timeout {
-            let _ = Command::new("/usr/bin/docker")
-                .args([
-                    "rm",
-                    "-f",
-                    &format!(
-                        "kilnr-{}-{id}",
-                        &build_id[build_id.len().saturating_sub(32)..]
-                    ),
-                ])
-                .status();
+            remove_container(build_id, id);
             break 124;
         }
         thread::sleep(Duration::from_millis(100))
